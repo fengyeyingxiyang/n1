@@ -1,1 +1,86 @@
+name: Build ImmortalWrt for Phicomm N1
 
+# 放到仓库的 .github/workflows/build-n1.yml
+# 可选目录：
+#   files/     -> 原样复制进固件根目录，例如 files/etc/uci-defaults/99-custom.sh（首次开机执行的设置脚本）
+#   packages/  -> 放第三方 ipk（架构需为 aarch64_generic，版本对应 24.10），并在 extra_packages 里写包名
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "ImmortalWrt 版本号"
+        required: true
+        default: "24.10.6"
+      extra_packages:
+        description: "额外软件包，空格分隔（包名前加 - 表示排除）"
+        required: false
+        default: ""
+      kernel:
+        description: "ophub 内核系列，如 6.1.y 或 6.6.y"
+        required: true
+        default: "6.1.y"
+      rootfs_size:
+        description: "ROOTFS 分区大小 (MB)"
+        required: true
+        default: "960"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download ImageBuilder
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          which zstd >/dev/null || sudo apt-get install -y zstd
+          BASE="https://downloads.immortalwrt.org/releases/${VERSION}/targets/armsr/armv8"
+          # 24.10 的压缩格式可能是 .tar.zst，旧版本是 .tar.xz，这里自动识别
+          FILE=$(curl -fsSL "${BASE}/" | grep -oE 'immortalwrt-imagebuilder-[A-Za-z0-9._-]+\.Linux-x86_64\.tar\.(zst|xz)' | head -n1)
+          [ -n "${FILE}" ] || { echo "找不到 ImageBuilder，请检查版本号：${BASE}/"; exit 1; }
+          echo "ImageBuilder: ${FILE}"
+          curl -fL -o "${FILE}" "${BASE}/${FILE}"
+          mkdir ib
+          tar -xf "${FILE}" -C ib --strip-components=1
+
+      - name: Add local ipk (optional)
+        run: |
+          if ls packages/*.ipk >/dev/null 2>&1; then
+            mkdir -p ib/packages
+            cp packages/*.ipk ib/packages/
+          fi
+
+      - name: Build rootfs with ImageBuilder
+        working-directory: ib
+        env:
+          EXTRA: ${{ inputs.extra_packages }}
+        run: |
+          # 24.10 里 luci-i18n-opkg-* 已改名为 luci-i18n-package-manager-*
+          PACKAGES="luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn ${EXTRA}"
+          FILES_ARG=""
+          [ -d "${GITHUB_WORKSPACE}/files" ] && FILES_ARG="FILES=${GITHUB_WORKSPACE}/files"
+          make image PROFILE="generic" PACKAGES="${PACKAGES}" ${FILES_ARG}
+          ls -lh bin/targets/armsr/armv8/
+          ls bin/targets/armsr/armv8/*rootfs.tar.gz
+
+      - name: Package for N1 (ophub)
+        uses: ophub/amlogic-s9xxx-openwrt@main
+        with:
+          openwrt_path: ib/bin/targets/armsr/armv8/*rootfs.tar.gz
+          openwrt_soc: s905d
+          openwrt_kernel: ${{ inputs.kernel }}
+          auto_kernel: true
+          openwrt_size: ${{ inputs.rootfs_size }}
+
+      - name: Upload to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: immortalwrt_n1_${{ env.PACKAGED_OUTPUTDATE }}
+          files: ${{ env.PACKAGED_OUTPUTPATH }}/*
+          body: ImmortalWrt ${{ inputs.version }} for Phicomm N1
