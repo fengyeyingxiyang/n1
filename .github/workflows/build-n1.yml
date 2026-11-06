@@ -14,7 +14,7 @@ on:
       extra_packages:
         description: "额外软件包，空格分隔（包名前加 - 表示排除）"
         required: false
-        default: "luci-app-ddns luci-i18n-ddns-zh-cn luci-app-frps luci-i18n-frps-zh-cn luci-app-openvpn luci-i18n-openvpn-zh-cn openvpn-openssl luci-app-zerotier luci-i18n-zerotier-zh-cn docker dockerd docker-compose luci-app-dockerman luci-i18n-dockerman-zh-cn"
+        default: "luci-app-ddns luci-i18n-ddns-zh-cn ddns-scripts-cloudflare curl luci-app-frps luci-i18n-frps-zh-cn luci-app-openvpn luci-i18n-openvpn-zh-cn openvpn-openssl luci-app-zerotier luci-i18n-zerotier-zh-cn docker dockerd docker-compose luci-app-dockerman luci-i18n-dockerman-zh-cn luci-theme-argon luci-ssl"
       kernel:
         description: "ophub 内核系列，如 6.12.y 或 6.6.y"
         required: true
