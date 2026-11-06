@@ -74,7 +74,7 @@ jobs:
         uses: ophub/amlogic-s9xxx-openwrt@main
         with:
           openwrt_path: ib/bin/targets/armsr/armv8/*rootfs.tar.gz
-          openwrt_soc: s905d
+          openwrt_board: s905d
           openwrt_kernel: ${{ inputs.kernel }}
           auto_kernel: true
           openwrt_size: ${{ inputs.rootfs_size }}
