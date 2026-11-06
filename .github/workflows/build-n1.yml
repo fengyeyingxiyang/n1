@@ -23,7 +23,7 @@ on:
       rootfs_size:
         description: "ROOTFS 分区大小 (MB)"
         required: true
-        default: "960"
+        default: "1024"
 
 permissions:
   contents: write
@@ -73,7 +73,7 @@ jobs:
       - name: Package for N1 (ophub)
         uses: ophub/amlogic-s9xxx-openwrt@main
         with:
-          openwrt_path: ib/bin/targets/armsr/armv8/*rootfs.tar.gz
+          openwrt_path: ib/bin/targets/armsr/armv8/*generic-rootfs.tar.gz
           openwrt_board: s905d
           openwrt_kernel: ${{ inputs.kernel }}
           auto_kernel: true
