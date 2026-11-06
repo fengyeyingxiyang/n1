@@ -11,7 +11,7 @@ on:
       version:
         description: "ImmortalWrt 版本号"
         required: true
-        default: "24.10.6"
+        default: "25.12.2"
       extra_packages:
         description: "额外软件包，空格分隔（包名前加 - 表示排除）"
         required: false
@@ -51,10 +51,8 @@ jobs:
 
       - name: Add local ipk (optional)
         run: |
-          if ls packages/*.ipk >/dev/null 2>&1; then
-            mkdir -p ib/packages
-            cp packages/*.ipk ib/packages/
-          fi
+          mkdir -p ib/packages
+          cp packages/*.ipk packages/*.apk ib/packages/ 2>/dev/null || true      fi
 
       - name: Build rootfs with ImageBuilder
         working-directory: ib
