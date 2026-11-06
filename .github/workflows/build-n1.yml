@@ -64,7 +64,7 @@ jobs:
           PACKAGES="luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn ${EXTRA}"
           FILES_ARG=""
           [ -d "${GITHUB_WORKSPACE}/files" ] && FILES_ARG="FILES=${GITHUB_WORKSPACE}/files"
-          make image PROFILE="generic" PACKAGES="${PACKAGES}" ${FILES_ARG}
+          make image PROFILE="generic" PACKAGES="${PACKAGES}" ROOTFS_PARTSIZE=2048 ${FILES_ARG}
           ls -lh bin/targets/armsr/armv8/
           ls bin/targets/armsr/armv8/*rootfs.tar.gz
 
