@@ -52,7 +52,7 @@ jobs:
       - name: Add local ipk (optional)
         run: |
           mkdir -p ib/packages
-          cp packages/*.ipk packages/*.apk ib/packages/ 2>/dev/null || true      fi
+          cp packages/*.ipk packages/*.apk ib/packages/ 2>/dev/null || true
 
       - name: Build rootfs with ImageBuilder
         working-directory: ib
@@ -64,6 +64,8 @@ jobs:
           PACKAGES="luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn ${EXTRA}"
           FILES_ARG=""
           [ -d "${GITHUB_WORKSPACE}/files" ] && FILES_ARG="FILES=${GITHUB_WORKSPACE}/files"
+          sed -i 's/^CONFIG_TARGET_ROOTFS_PARTSIZE=.*/CONFIG_TARGET_ROOTFS_PARTSIZE=2048/' .config
+          grep PARTSIZE .config
           make image PROFILE="generic" PACKAGES="${PACKAGES}" ROOTFS_PARTSIZE=2048 ${FILES_ARG}
           ls -lh bin/targets/armsr/armv8/
           ls bin/targets/armsr/armv8/*rootfs.tar.gz
