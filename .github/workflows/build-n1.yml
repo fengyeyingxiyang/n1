@@ -62,6 +62,7 @@ jobs:
           EXTRA: ${{ inputs.extra_packages }}
         run: |
           # 24.10 里 luci-i18n-opkg-* 已改名为 luci-i18n-package-manager-*
+          sudo apt-get update && sudo apt-get install -y qemu-utils
           PACKAGES="luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn ${EXTRA}"
           FILES_ARG=""
           [ -d "${GITHUB_WORKSPACE}/files" ] && FILES_ARG="FILES=${GITHUB_WORKSPACE}/files"
