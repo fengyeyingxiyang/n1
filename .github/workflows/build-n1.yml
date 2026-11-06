@@ -1,9 +1,8 @@
 name: Build ImmortalWrt for Phicomm N1
 
 # 放到仓库的 .github/workflows/build-n1.yml
-# 可选目录：
-#   files/     -> 原样复制进固件根目录，例如 files/etc/uci-defaults/99-custom.sh（首次开机执行的设置脚本）
-#   packages/  -> 放第三方 ipk（架构需为 aarch64_generic，版本对应 24.10），并在 extra_packages 里写包名
+# files/    -> 原样复制进固件根目录，例如 files/etc/uci-defaults/99-custom.sh
+# packages/ -> 第三方包（24.10 用 ipk，25.12 用 apk），并在 extra_packages 里写包名
 
 on:
   workflow_dispatch:
@@ -11,11 +10,11 @@ on:
       version:
         description: "ImmortalWrt 版本号"
         required: true
-        default: "24.10.6"
+        default: "25.12.2"
       extra_packages:
         description: "额外软件包，空格分隔（包名前加 - 表示排除）"
         required: false
-        default: ""
+        default: "luci-app-ddns luci-i18n-ddns-zh-cn luci-app-frps luci-i18n-frps-zh-cn luci-app-openvpn luci-i18n-openvpn-zh-cn openvpn-openssl luci-app-zerotier luci-i18n-zerotier-zh-cn docker dockerd docker-compose luci-app-dockerman luci-i18n-dockerman-zh-cn"
       kernel:
         description: "ophub 内核系列，如 6.12.y 或 6.6.y"
         required: true
@@ -24,6 +23,11 @@ on:
         description: "ROOTFS 分区大小 (MB)"
         required: true
         default: "1024"
+      with_amlogic:
+        description: "预装晶晨宝盒 (luci-app-amlogic)"
+        required: true
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -41,7 +45,6 @@ jobs:
         run: |
           which zstd >/dev/null || sudo apt-get install -y zstd
           BASE="https://downloads.immortalwrt.org/releases/${VERSION}/targets/armsr/armv8"
-          # 24.10 的压缩格式可能是 .tar.zst，旧版本是 .tar.xz，这里自动识别
           FILE=$(curl -fsSL "${BASE}/" | grep -oE 'immortalwrt-imagebuilder-[A-Za-z0-9._-]+\.Linux-x86_64\.tar\.(zst|xz)' | head -n1)
           [ -n "${FILE}" ] || { echo "找不到 ImageBuilder，请检查版本号：${BASE}/"; exit 1; }
           echo "ImageBuilder: ${FILE}"
@@ -49,26 +52,55 @@ jobs:
           mkdir ib
           tar -xf "${FILE}" -C ib --strip-components=1
 
-      - name: Add local ipk (optional)
+      - name: Add local packages (optional)
         run: |
           mkdir -p ib/packages
           cp packages/*.ipk packages/*.apk ib/packages/ 2>/dev/null || true
+
+      - name: Download luci-app-amlogic
+        if: ${{ inputs.with_amlogic }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          case "${VERSION}" in 24.*) EXT=ipk ;; *) EXT=apk ;; esac
+          TAG=$(gh api repos/ophub/luci-app-amlogic/releases --jq '[.[]|select(.tag_name|endswith("-js"))][0].tag_name')
+          echo "tag: ${TAG}"
+          mkdir -p amlogic-dl ib/packages
+          if ! gh release download "${TAG}" -R ophub/luci-app-amlogic -p "*amlogic*.${EXT}" -D amlogic-dl; then
+            echo "没有找到 .${EXT} 文件，该版本的全部文件如下："
+            gh release view "${TAG}" -R ophub/luci-app-amlogic --json assets --jq '.assets[].name'
+            exit 1
+          fi
+          cp amlogic-dl/* ib/packages/
+          PKGS=$(ls amlogic-dl | sed -E 's/(_|-)[0-9].*//' | sort -u | tr '\n' ' ')
+          echo "amlogic packages: ${PKGS}"
+          echo "AMLOGIC_PKGS=${PKGS}" >> "$GITHUB_ENV"
 
       - name: Build rootfs with ImageBuilder
         working-directory: ib
         env:
           EXTRA: ${{ inputs.extra_packages }}
         run: |
-          # 24.10 里 luci-i18n-opkg-* 已改名为 luci-i18n-package-manager-*
           sudo apt-get update && sudo apt-get install -y qemu-utils
-          PACKAGES="luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn ${EXTRA}"
+          BASE_PKGS="luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn ${EXTRA}"
           FILES_ARG=""
           [ -d "${GITHUB_WORKSPACE}/files" ] && FILES_ARG="FILES=${GITHUB_WORKSPACE}/files"
           sed -i 's/^CONFIG_TARGET_ROOTFS_PARTSIZE=.*/CONFIG_TARGET_ROOTFS_PARTSIZE=2048/' .config
           grep PARTSIZE .config
-          make image PROFILE="generic" PACKAGES="${PACKAGES}" ROOTFS_PARTSIZE=2048 ${FILES_ARG}
+          if ! make image PROFILE="generic" PACKAGES="${BASE_PKGS} ${AMLOGIC_PKGS}" ROOTFS_PARTSIZE=2048 ${FILES_ARG}; then
+            if [ -n "${AMLOGIC_PKGS}" ]; then
+              echo "::warning::带晶晨宝盒构建失败，去掉晶晨宝盒后重试"
+              rm -f packages/*amlogic*
+              make clean || true
+              make image PROFILE="generic" PACKAGES="${BASE_PKGS}" ROOTFS_PARTSIZE=2048 ${FILES_ARG}
+            else
+              exit 1
+            fi
+          fi
           ls -lh bin/targets/armsr/armv8/
-          ls bin/targets/armsr/armv8/*rootfs.tar.gz
+          ls bin/targets/armsr/armv8/*generic-rootfs.tar.gz
 
       - name: Package for N1 (ophub)
         uses: ophub/amlogic-s9xxx-openwrt@main
