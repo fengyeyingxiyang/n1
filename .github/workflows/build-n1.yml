@@ -237,11 +237,15 @@ jobs:
                   ap6210 ap6212 ap6275p ap6276p aic8800_sdio uwe5621ds uwe5622 qca; do
                   rm -rf "${tag_rootfs}/lib/firmware/${n1_fw}"
               done
+              # lib/firmware 顶层散放的 WiFi/蓝牙固件（含符号链接）
+              find "${tag_rootfs}/lib/firmware" -maxdepth 1 \( -type f -o -type l \) \( -name 'fw_bcm*' -o -name 'clm_bcm*' \
+                  -o -name 'config_ap*' -o -name 'ap62*' -o -name 'nvram_ap*' -o -name '*MT76*' -o -name 'mt76*' \
+                  -o -name 'rt[0-9]*.bin' -o -name 'ssv6*' -o -name 'wifi.cfg' -o -name 'ath3k*' -o -name '*.hcd' \) -delete
           EOF
           sed -i '/^[[:space:]]*tar -mxzf \${kernel_modules} -C \${tag_rootfs}\/lib\/modules$/r '"${RUNNER_TEMP}/n1-prune.snippet" "${REMAKE}"
           [ "$(grep -c '\[n1\] wired-only' "${REMAKE}")" -eq 1 ] || { echo "::error::无线模块/固件裁剪补丁没有插入成功"; exit 1; }
           bash -n "${REMAKE}"
-          sed -n '/\[n1\] wired-only/,/^    done$/p' "${REMAKE}"
+          sed -n '/\[n1\] wired-only/,/-delete$/p' "${REMAKE}"
 
           # 3) common-files 里自带的 brcmfmac 配置
           rm -f "${ACTION_DIR}/make-openwrt/openwrt-files/common-files/etc/modules.d/brcmfmac" \
