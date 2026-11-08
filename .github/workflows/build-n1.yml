@@ -163,6 +163,28 @@ jobs:
           gzip -t "${ROOTFS}"
           echo "Trimmed rootfs: $(stat -c %s "${ROOTFS}") bytes"
 
+      - name: Patch ophub remake (do not autoload wireless drivers)
+        run: |
+          # ophub's remake unconditionally writes WiFi driver entries into
+          # /etc/modules.d/ (brcmfmac, mt76*, rt2800usb, ath10k*, rtw88*, ...).
+          # The action directory is already downloaded at job start, so patch it
+          # here before the packaging step runs. The first-boot script
+          # files/etc/uci-defaults/96-remove-wireless.sh stays as a second layer.
+          REMAKE=$(ls "${RUNNER_WORKSPACE}"/../_actions/ophub/amlogic-s9xxx-openwrt/*/remake 2>/dev/null | head -n1)
+          if [ -z "${REMAKE}" ]; then
+            echo "::warning::ophub remake not found, skipping wireless patch (first-boot cleanup still applies)"
+            exit 0
+          fi
+          PAT='brcmfmac|brcmutil|bcmdhd|rtl8188eu|8189fs|rtl8188fu|rtw88_8822bs|rtw88_8822cs|rt2500-usb|rt2800-usb|rt2x00-usb|mt7601u|mt7663u|mt76x0u|mt76x2u|mt76x2e|mt7921e|mt7915e|ssv6051|ath10k_core|ath10k_sdio|ath10k_usb|ath10k-pci|ath10k'
+          BEFORE=$(wc -l < "${REMAKE}")
+          sed -i -E "/^[[:space:]]*echo .*>etc\/modules\.d\/(${PAT})\$/d" "${REMAKE}"
+          AFTER=$(wc -l < "${REMAKE}")
+          echo "Patched ${REMAKE}: removed $((BEFORE - AFTER)) wireless driver lines"
+          [ "$((BEFORE - AFTER))" -gt 0 ] || echo "::warning::wireless patch matched nothing, remake may have changed upstream"
+          bash -n "${REMAKE}"
+          # Prebuilt modules.d entry shipped in common-files
+          rm -f "$(dirname "${REMAKE}")"/make-openwrt/openwrt-files/common-files/etc/modules.d/brcmfmac
+
       - name: Package for N1 (ophub)
         uses: ophub/amlogic-s9xxx-openwrt@main
         with:
