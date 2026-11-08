@@ -3,6 +3,9 @@ name: Build ImmortalWrt for Phicomm N1
 # 放到仓库的 .github/workflows/build-n1.yml
 # files/    -> 原样复制进固件根目录，例如 files/etc/uci-defaults/99-custom.sh
 # packages/ -> 第三方包（24.10 用 ipk，25.12 用 apk），并在 extra_packages 里写包名
+#
+# 流程：ImageBuilder 生成 rootfs.tar.gz -> 瘦身 -> 给 ophub 的 remake 打补丁（去掉无线驱动/固件）
+#       -> ophub 打包成 N1 (s905d) 镜像 -> 校验 -> 发布到 Release
 
 on:
   workflow_dispatch:
@@ -20,9 +23,13 @@ on:
         required: true
         default: "6.12.115"
       rootfs_size:
-        description: "ROOTFS 分区大小 (MB)"
+        description: "镜像里 ROOTFS 分区大小 (MB，ophub 要求 >= 1024)"
         required: true
         default: "1024"
+      emmc_root_mb:
+        description: "安装到 eMMC 时每个根分区的大小 (MB)，开机时写入安装脚本的 ROOT1/ROOT2，剩余空间全给 p4"
+        required: true
+        default: "840"
       with_amlogic:
         description: "预装晶晨宝盒 (luci-app-amlogic)"
         required: true
@@ -32,12 +39,39 @@ on:
 permissions:
   contents: write
 
+# 同一时间只跑一个编译，避免两次编译抢同一个 Release
+concurrency:
+  group: build-n1
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 120
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Set eMMC root partition size
+        env:
+          EMMC_ROOT_MB: ${{ inputs.emmc_root_mb }}
+        run: |
+          # luci-app-amlogic 的 openwrt-install-amlogic 里 ROOT1/ROOT2 默认 1280。
+          # 这里生成一个首次开机脚本把它改成想要的大小，省得每次刷机后手动 sed。
+          case "${EMMC_ROOT_MB}" in
+            ''|*[!0-9]*) echo "::error::emmc_root_mb 必须是数字"; exit 1 ;;
+          esac
+          [ "${EMMC_ROOT_MB}" -ge 320 ] || { echo "::error::emmc_root_mb 不能小于 320"; exit 1; }
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/95-emmc-rootsize.sh <<EOF
+          #!/bin/sh
+          # Generated at build time from the workflow input emmc_root_mb.
+          f=/usr/sbin/openwrt-install-amlogic
+          [ -f "\$f" ] && sed -i -E 's/^(ROOT[12])=.*/\1="${EMMC_ROOT_MB}"/' "\$f"
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/95-emmc-rootsize.sh
+          cat files/etc/uci-defaults/95-emmc-rootsize.sh
 
       - name: Download ImageBuilder
         env:
@@ -87,8 +121,14 @@ jobs:
           BASE_PKGS="luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn ${EXTRA}"
           FILES_ARG=""
           [ -d "${GITHUB_WORKSPACE}/files" ] && FILES_ARG="FILES=${GITHUB_WORKSPACE}/files"
+
+          # 只需要 rootfs.tar.gz（交给 ophub 重新打包）。默认配置会额外生成 ext4/squashfs/
+          # grub/iso/vmdk/qcow2 等一堆镜像，白白多花十来分钟和几 GB 磁盘，这里全部关掉。
+          sed -i -E 's/^(CONFIG_(TARGET_ROOTFS_EXT4FS|TARGET_ROOTFS_SQUASHFS|GRUB_IMAGES|ISO_IMAGES|VMDK_IMAGES|VDI_IMAGES|VHDX_IMAGES|QCOW2_IMAGES))=y/\1=n/' .config
           sed -i 's/^CONFIG_TARGET_ROOTFS_PARTSIZE=.*/CONFIG_TARGET_ROOTFS_PARTSIZE=2048/' .config
-          grep PARTSIZE .config
+          echo "===== image-related .config ====="
+          grep -E 'PARTSIZE|TARGET_ROOTFS_(EXT4FS|SQUASHFS|TARGZ)|_IMAGES' .config || true
+
           if ! make image PROFILE="generic" PACKAGES="${BASE_PKGS} ${AMLOGIC_PKGS}" ROOTFS_PARTSIZE=2048 ${FILES_ARG}; then
             if [ -n "${AMLOGIC_PKGS}" ]; then
               echo "::warning::带晶晨宝盒构建失败，去掉晶晨宝盒后重试"
@@ -163,30 +203,53 @@ jobs:
           gzip -t "${ROOTFS}"
           echo "Trimmed rootfs: $(stat -c %s "${ROOTFS}") bytes"
 
-      - name: Patch ophub remake (do not autoload wireless drivers)
+      - name: Patch ophub remake (drop wireless drivers and firmware)
         run: |
-          # ophub's remake unconditionally writes WiFi driver entries into
-          # /etc/modules.d/ (brcmfmac, mt76*, rt2800usb, ath10k*, rtw88*, ...).
-          # The action directory is already downloaded at job start, so patch it
-          # here before the packaging step runs. The first-boot script
-          # files/etc/uci-defaults/96-remove-wireless.sh stays as a second layer.
-          REMAKE=$(ls "${RUNNER_WORKSPACE}"/../_actions/ophub/amlogic-s9xxx-openwrt/*/remake 2>/dev/null | head -n1)
-          if [ -z "${REMAKE}" ]; then
-            echo "::warning::ophub remake not found, skipping wireless patch (first-boot cleanup still applies)"
-            exit 0
-          fi
+          set -euo pipefail
+          # N1 只当有线旁路由用，不需要 WiFi/蓝牙。ophub 的 remake 脚本写死了：
+          #   1) 往 /etc/modules.d/ 里写 24 个无线驱动的自动加载项（brcmfmac、mt76*、rt2800usb、ath10k*...）
+          #   2) 从 ophub/firmware 拷入约 120MB 无线/蓝牙固件，内核模块里还带约 35MB 无线驱动
+          # 它没有开关可以关，所以在打包前直接改 Action 目录里的 remake。
+          # ophub 那一步固定在某个提交上，所以这里的行号/文本是确定的；升级提交后补丁不匹配会直接报错。
+          REMAKE=$(ls "${RUNNER_WORKSPACE}"/../_actions/ophub/amlogic-s9xxx-openwrt/*/remake 2>/dev/null | head -n1 || true)
+          [ -n "${REMAKE}" ] || { echo "::error::找不到 ophub 的 remake 脚本，无法去掉无线驱动"; exit 1; }
+          ACTION_DIR=$(dirname "${REMAKE}")
+          echo "remake: ${REMAKE}"
+
+          # 1) 不再写入无线驱动的 modules.d 自动加载项
           PAT='brcmfmac|brcmutil|bcmdhd|rtl8188eu|8189fs|rtl8188fu|rtw88_8822bs|rtw88_8822cs|rt2500-usb|rt2800-usb|rt2x00-usb|mt7601u|mt7663u|mt76x0u|mt76x2u|mt76x2e|mt7921e|mt7915e|ssv6051|ath10k_core|ath10k_sdio|ath10k_usb|ath10k-pci|ath10k'
           BEFORE=$(wc -l < "${REMAKE}")
           sed -i -E "/^[[:space:]]*echo .*>etc\/modules\.d\/(${PAT})\$/d" "${REMAKE}"
-          AFTER=$(wc -l < "${REMAKE}")
-          echo "Patched ${REMAKE}: removed $((BEFORE - AFTER)) wireless driver lines"
-          [ "$((BEFORE - AFTER))" -gt 0 ] || echo "::warning::wireless patch matched nothing, remake may have changed upstream"
+          REMOVED=$(( BEFORE - $(wc -l < "${REMAKE}") ))
+          echo "removed ${REMOVED} wireless modules.d lines"
+          [ "${REMOVED}" -eq 24 ] || { echo "::error::预期删除 24 行无线驱动配置，实际 ${REMOVED} 行，ophub 脚本可能已变更"; exit 1; }
+
+          # 2) 内核模块解压之后、生成 *.ko 软链接之前，删掉无线模块和无线/蓝牙固件。
+          #    只删无线相关目录；有线网卡驱动（rtl8150、r8152、ax88179_178a）和 rtl_nic 固件都不碰。
+          cat > "${RUNNER_TEMP}/n1-prune.snippet" <<'EOF'
+
+              # [n1] wired-only bypass router: drop wireless/bluetooth kernel modules and firmware
+              n1_kmod="${tag_rootfs}/lib/modules/${kernel_name}/kernel"
+              rm -rf "${n1_kmod}/drivers/net/wireless" "${n1_kmod}/net/wireless" "${n1_kmod}/net/mac80211" \
+                  "${n1_kmod}/drivers/staging/rtl8723bs" "${n1_kmod}/drivers/staging/rtl8192e" \
+                  "${n1_kmod}/drivers/staging/vt6655" "${n1_kmod}/drivers/staging/vt6656"
+              for n1_fw in ath9k_htc ath10k ath11k ath12k brcm rkwifi mediatek rtw88 rtw89 rtlwifi rtl_bt rtlbt \
+                  ap6210 ap6212 ap6275p ap6276p aic8800_sdio uwe5621ds uwe5622 qca; do
+                  rm -rf "${tag_rootfs}/lib/firmware/${n1_fw}"
+              done
+          EOF
+          sed -i '/^[[:space:]]*tar -mxzf \${kernel_modules} -C \${tag_rootfs}\/lib\/modules$/r '"${RUNNER_TEMP}/n1-prune.snippet" "${REMAKE}"
+          [ "$(grep -c '\[n1\] wired-only' "${REMAKE}")" -eq 1 ] || { echo "::error::无线模块/固件裁剪补丁没有插入成功"; exit 1; }
           bash -n "${REMAKE}"
-          # Prebuilt modules.d entry shipped in common-files
-          rm -f "$(dirname "${REMAKE}")"/make-openwrt/openwrt-files/common-files/etc/modules.d/brcmfmac
+          sed -n '/\[n1\] wired-only/,/^    done$/p' "${REMAKE}"
+
+          # 3) common-files 里自带的 brcmfmac 配置
+          rm -f "${ACTION_DIR}/make-openwrt/openwrt-files/common-files/etc/modules.d/brcmfmac" \
+                "${ACTION_DIR}/make-openwrt/openwrt-files/common-files/etc/modprobe.d/brcmfmac.conf"
 
       - name: Package for N1 (ophub)
-        uses: ophub/amlogic-s9xxx-openwrt@main
+        # 固定在已验证过的提交（2026-11-08 的 main）。想升级就把 SHA 换成新的，补丁步骤会检查是否仍然匹配。
+        uses: ophub/amlogic-s9xxx-openwrt@137f880c980fd53bb9a3cc8c43a5b59f28d6235c
         with:
           openwrt_path: ib/bin/targets/armsr/armv8/*generic-rootfs.tar.gz
           openwrt_board: s905d
@@ -203,7 +266,7 @@ jobs:
           echo "===== N1 firmware output ====="
           test -n "$OUTPUT_PATH"
           test -d "$OUTPUT_PATH"
-          find "$OUTPUT_PATH" -maxdepth 1 -type f -printf '%f %s bytes\\n'
+          find "$OUTPUT_PATH" -maxdepth 1 -type f -printf '%f %s bytes\n'
 
           shopt -s nullglob
           images=("$OUTPUT_PATH"/openwrt_*_s905d_k*.img.gz)
@@ -221,10 +284,53 @@ jobs:
             echo "Verified: $image"
           done
 
+      - name: Inspect firmware image contents (informational)
+        # 挂载镜像看一眼实际内容；只是输出信息，失败不影响发布。
+        continue-on-error: true
+        env:
+          OUTPUT_PATH: ${{ env.PACKAGED_OUTPUTPATH }}
+        run: |
+          set -u
+          IMG_GZ=$(ls "$OUTPUT_PATH"/openwrt_*_s905d_k*.img.gz | head -n1)
+          WORK=$(mktemp -d)
+          gzip -dc "$IMG_GZ" > "$WORK/n1.img"
+          LOOP=$(sudo losetup -fP --show "$WORK/n1.img")
+          trap 'sudo umount "$WORK/root" 2>/dev/null; sudo losetup -d "$LOOP" 2>/dev/null; rm -rf "$WORK"' EXIT
+          sudo udevadm settle || true
+          sleep 2
+          sudo fdisk -l "$LOOP" | tail -n 6
+          mkdir -p "$WORK/root"
+          sudo mount -o ro "${LOOP}p2" "$WORK/root"
+          R="$WORK/root"
+          KV=$(ls "$R/lib/modules" | head -n1)
+          echo "===== kernel modules: $KV ====="
+          echo "wireless module dirs left (expect none):"
+          ls -d "$R/lib/modules/$KV/kernel/drivers/net/wireless" "$R/lib/modules/$KV/kernel/net/wireless" "$R/lib/modules/$KV/kernel/net/mac80211" 2>&1 | sed 's/^/  /'
+          echo "wired USB nic drivers kept (expect rtl8150/r8152/ax88179):"
+          find "$R/lib/modules/$KV" -name 'rtl8150.ko*' -o -name 'r8152.ko*' -o -name 'ax88179_178a.ko*' | sed 's/^/  /'
+          echo "dangling *.ko symlinks (expect 0): $(find "$R/lib/modules/$KV" -maxdepth 1 -xtype l | wc -l)"
+          echo "===== modules.d wireless entries (expect none) ====="
+          ls "$R/etc/modules.d" | grep -iE 'brcm|bcmdhd|mt76|mt79|rt2|rtl81|8189|rtw|ath10k|ssv6051' || echo "  none"
+          echo "===== firmware ====="
+          ls "$R/lib/firmware" | head -n 40
+          du -sm "$R/lib/firmware" "$R/lib/modules" | sed 's/^/  MB /'
+          echo "===== install script ROOT sizes ====="
+          grep -nE '^ROOT[12]=' "$R/usr/sbin/openwrt-install-amlogic" || true
+          echo "===== uci-defaults ====="
+          ls -l "$R/etc/uci-defaults"
+          echo "===== rootfs usage ====="
+          df -h "$R" | tail -n 1
+
       - name: Upload to Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: immortalwrt_n1_${{ env.PACKAGED_OUTPUTDATE }}
-          files: ${{ env.PACKAGED_OUTPUTPATH }}/*
-          body: ImmortalWrt ${{ inputs.version }} for Phicomm N1
+          # 只上传 N1 镜像；输出目录里还有一份 ~140MB 的 ImageBuilder rootfs.tar.gz，没必要发布
+          files: ${{ env.PACKAGED_OUTPUTPATH }}/openwrt_*_s905d_k*.img.gz
+          body: |
+            ImmortalWrt ${{ inputs.version }} for Phicomm N1 (s905d)
+            - 内核：${{ inputs.kernel }}
+            - 默认 LAN：192.168.123.99（旁路由，不发 DHCP）
+            - eMMC 根分区：${{ inputs.emmc_root_mb }} MB × 2
+            - 已去掉 WiFi/蓝牙驱动与固件
           fail_on_unmatched_files: true
