@@ -102,6 +102,35 @@ jobs:
           ls -lh bin/targets/armsr/armv8/
           ls bin/targets/armsr/armv8/*generic-rootfs.tar.gz
 
+      - name: Free disk space for N1 image build
+        run: |
+          set -euo pipefail
+          echo "===== Disk before cleanup ====="
+          df -h /
+
+          # Remove large preinstalled SDKs not used by this workflow.
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /usr/local/lib/android
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/powershell
+          sudo rm -rf /usr/share/swift
+          sudo rm -rf /usr/local/.ghcup
+          sudo apt-get clean
+          sudo docker image prune -af || true
+
+          echo "===== Disk after cleanup ====="
+          df -h /
+
+          # The upstream ophub script rounds free space down to whole GiB
+          # and skips the build when the result is <= 3.
+          AVAIL_KIB=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR==2 {print $4}')
+          AVAIL_GIB=$((AVAIL_KIB / 1024 / 1024))
+          echo "Available space for ophub: ${AVAIL_GIB} GiB (rounded down)"
+          if [ "$AVAIL_GIB" -le 3 ]; then
+            echo "::error::Not enough free disk space for ophub; at least 4 GiB is required."
+            exit 1
+          fi
+
       - name: Package for N1 (ophub)
         uses: ophub/amlogic-s9xxx-openwrt@main
         with:
@@ -111,9 +140,36 @@ jobs:
           auto_kernel: true
           openwrt_size: ${{ inputs.rootfs_size }}
 
+      - name: Verify N1 firmware
+        env:
+          OUTPUT_PATH: ${{ env.PACKAGED_OUTPUTPATH }}
+        run: |
+          set -euo pipefail
+          echo "===== N1 firmware output ====="
+          test -n "$OUTPUT_PATH"
+          test -d "$OUTPUT_PATH"
+          find "$OUTPUT_PATH" -maxdepth 1 -type f -printf '%f %s bytes\\n'
+
+          shopt -s nullglob
+          images=("$OUTPUT_PATH"/openwrt_*_s905d_k*.img.gz)
+          if [ "${#images[@]}" -eq 0 ]; then
+            echo "::error::No S905D firmware image was generated. Refusing to publish."
+            exit 1
+          fi
+
+          for image in "${images[@]}"; do
+            if [ ! -s "$image" ] || [ "$(stat -c %s "$image")" -le 10485760 ]; then
+              echo "::error::Firmware image is empty or unexpectedly small: $image"
+              exit 1
+            fi
+            gzip -t "$image"
+            echo "Verified: $image"
+          done
+
       - name: Upload to Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: immortalwrt_n1_${{ env.PACKAGED_OUTPUTDATE }}
           files: ${{ env.PACKAGED_OUTPUTPATH }}/*
           body: ImmortalWrt ${{ inputs.version }} for Phicomm N1
+          fail_on_unmatched_files: true
