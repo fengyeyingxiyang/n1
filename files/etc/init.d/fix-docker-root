@@ -1,0 +1,43 @@
+#!/bin/sh /etc/rc.common
+# Keep Docker's data-root on the eMMC shared partition (p4) after installing
+# the firmware to eMMC.
+#
+# Why this is needed:
+#   * On the first boot from USB, openwrt-tf writes
+#       dockerd.globals.data_root = /mnt/sda4/docker/
+#   * openwrt-install-amlogic fixes /etc/docker/daemon.json for the eMMC, but it
+#     only rewrites /etc/config/dockerd when /etc/init.d/dockerman exists. The
+#     current luci-app-dockerman no longer ships that file, so the stale USB
+#     path survives the install.
+#   * ImmortalWrt's dockerd init script reads data_root from /etc/config/dockerd
+#     only (not daemon.json), so Docker would store everything on the small
+#     root partition (p2) instead of p4.
+#
+# This runs before dockerd (START=99) and only touches the stale USB path, so a
+# data_root the user chose on purpose is never overwritten.
+
+START=95
+
+start() {
+	# Partition that holds /boot, e.g. mmcblk2p1 (same detection as openwrt-tf)
+	boot_pt="$(df /boot 2>/dev/null | awk 'NR==2 {print $1}' | awk -F/ '{print $3}')"
+	case "$boot_pt" in
+	mmcblk[0-9]*p[0-9]*) ;;
+	*) return 0 ;; # USB/SD/NVMe: openwrt-tf already sets the right path there
+	esac
+
+	disk="${boot_pt%p[0-9]*}"
+	target="/mnt/${disk}p4/docker/"
+	[ -b "/dev/${disk}p4" ] || return 0
+
+	current="$(uci -q get dockerd.@globals[0].data_root)"
+	case "$current" in
+	/mnt/sd[a-z]4/docker | /mnt/sd[a-z]4/docker/) ;;
+	*) return 0 ;; # already correct, or deliberately customised
+	esac
+
+	logger -t fix-docker-root "dockerd data_root ${current} -> ${target}"
+	mkdir -p "$target"
+	uci set dockerd.@globals[0].data_root="$target"
+	uci commit dockerd
+}
