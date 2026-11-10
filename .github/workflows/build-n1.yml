@@ -17,7 +17,7 @@ on:
       extra_packages:
         description: "额外软件包，空格分隔（包名前加 - 表示排除）"
         required: false
-        default: "-dnsmasq dnsmasq-full luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box v2ray-geoip v2ray-geosite luci-app-ddns luci-i18n-ddns-zh-cn ddns-scripts-cloudflare curl luci-app-frps luci-i18n-frps-zh-cn luci-app-openvpn luci-i18n-openvpn-zh-cn openvpn-openssl luci-app-zerotier luci-i18n-zerotier-zh-cn docker dockerd docker-compose luci-app-dockerman luci-i18n-dockerman-zh-cn luci-theme-argon luci-ssl perl perlbase-essential perlbase-base perlbase-posix perlbase-time perlbase-getopt perlbase-file perlbase-io perlbase-fcntl perlbase-cwd perlbase-errno perlbase-socket perlbase-utf8 perlbase-encode kmod-nft-socket"
+        default: "-dnsmasq dnsmasq-full luci-app-passwall luci-i18n-passwall-zh-cn xray-core sing-box v2ray-geoip v2ray-geosite luci-app-ddns luci-i18n-ddns-zh-cn ddns-scripts-cloudflare curl luci-app-frps luci-i18n-frps-zh-cn luci-app-openvpn luci-i18n-openvpn-zh-cn openvpn-openssl luci-app-zerotier luci-i18n-zerotier-zh-cn docker dockerd docker-compose luci-app-dockerman luci-i18n-dockerman-zh-cn luci-theme-argon luci-ssl perl perlbase-essential perlbase-base perlbase-posix perlbase-time perlbase-getopt perlbase-file perlbase-io perlbase-fcntl perlbase-cwd perlbase-errno perlbase-socket perlbase-utf8 perlbase-encode kmod-nft-socket kmod-nft-tproxy kmod-nft-nat ipt2socks geoview"
       kernel:
         description: "ophub 内核版本；填具体版本号（如 6.12.115）会固定该版本，填 6.12.y 则自动取最新"
         required: true
@@ -322,6 +322,15 @@ jobs:
           grep -nE '^ROOT[12]=' "$R/usr/sbin/openwrt-install-amlogic" || true
           echo "===== uci-defaults ====="
           ls -l "$R/etc/uci-defaults"
+          echo "===== passwall nft deps / zerotier bypass ====="
+          for p in kmod-nft-tproxy kmod-nft-nat kmod-nft-socket ipt2socks geoview; do
+            if grep -qsE "^P:${p}\$" "$R/lib/apk/db/installed" || grep -qsE "^Package: ${p}\$" "$R/usr/lib/opkg/status"; then
+              echo "  installed: ${p}"
+            else
+              echo "  MISSING:   ${p}"
+            fi
+          done
+          ls -l "$R/etc/nftables.d" 2>&1 | sed 's/^/  /'
           echo "===== rootfs usage ====="
           df -h "$R" | tail -n 1
 

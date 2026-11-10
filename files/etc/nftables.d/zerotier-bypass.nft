@@ -1,0 +1,14 @@
+# ZeroTier 本机出站流量不走 passwall。
+#
+# fw4 会把 /etc/nftables.d/*.nft 原样包含进 "table inet fw4 { ... }" 里，所以这里只写一个 chain。
+# passwall 自己的表是 "inet passwall"，其 mangle_output 钩子优先级为 "mangle - 1"，
+# 并且它的 OUTPUT 链里有 "meta mark and 0xff == 0xff counter return"（给自己出站流量用的放行标记）。
+# 这里在 "mangle - 2" 先把 ZeroTier 的 UDP（源端口 9993）打上 0xff，passwall 看到后就直接放行。
+# 优先级必须比 passwall 小才会先执行；改成 mangle 或更大会晚于 passwall，标记就没有意义了。
+#
+# 只匹配 UDP 源端口 9993（ZeroTier 默认主端口）；inet 表同时覆盖 IPv4 和 IPv6。
+# 不影响其它任何流量，也不改动 fw4 / passwall 自己的规则。
+chain zerotier_bypass_output {
+	type route hook output priority mangle - 2; policy accept;
+	udp sport 9993 meta mark set meta mark | 0xff counter comment "zerotier-bypass-passwall"
+}
