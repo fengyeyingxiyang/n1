@@ -116,6 +116,7 @@ jobs:
         working-directory: ib
         env:
           EXTRA: ${{ inputs.extra_packages }}
+          WITH_AMLOGIC: ${{ inputs.with_amlogic }}
         run: |
           sudo apt-get update && sudo apt-get install -y qemu-utils
           BASE_PKGS="luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn ${EXTRA}"
@@ -135,10 +136,24 @@ jobs:
               rm -f packages/*amlogic*
               make clean || true
               make image PROFILE="generic" PACKAGES="${BASE_PKGS}" ROOTFS_PARTSIZE=2048 ${FILES_ARG}
+              AMLOGIC_PKGS=""
             else
               exit 1
             fi
           fi
+
+          # 记录晶晨宝盒最终有没有装进去，写进 Release 说明，避免"勾选了却没装"而没人发现
+          if [ -n "${AMLOGIC_PKGS}" ]; then
+            AMLOGIC_STATE="已预装"
+          elif [ "${WITH_AMLOGIC}" = "true" ]; then
+            AMLOGIC_STATE="未预装（已勾选，但下载或构建失败，详见构建日志）"
+            echo "::warning::已勾选晶晨宝盒，但最终固件里没有它"
+          else
+            AMLOGIC_STATE="未预装（未勾选）"
+          fi
+          echo "晶晨宝盒: ${AMLOGIC_STATE}"
+          echo "AMLOGIC_STATE=${AMLOGIC_STATE}" >> "$GITHUB_ENV"
+
           ls -lh bin/targets/armsr/armv8/
           ls bin/targets/armsr/armv8/*generic-rootfs.tar.gz
 
@@ -313,6 +328,10 @@ jobs:
           echo "wired USB nic drivers kept (expect rtl8150/r8152/ax88179):"
           find "$R/lib/modules/$KV" -name 'rtl8150.ko*' -o -name 'r8152.ko*' -o -name 'ax88179_178a.ko*' | sed 's/^/  /'
           echo "dangling *.ko symlinks (expect 0): $(find "$R/lib/modules/$KV" -maxdepth 1 -xtype l | wc -l)"
+          echo "===== BBR / fq (sysctl 里启用了 bbr，需要内核自带或有模块) ====="
+          BBR_FOUND=$( { grep -hE 'tcp_bbr|sch_fq\.ko' "$R/lib/modules/$KV/modules.builtin" 2>/dev/null | sed 's/^/  builtin: /'
+            find "$R/lib/modules/$KV" \( -name 'tcp_bbr.ko*' -o -name 'sch_fq.ko*' \) 2>/dev/null | sed 's/^/  module:  /'; } )
+          [ -n "${BBR_FOUND}" ] && echo "${BBR_FOUND}" || echo "  none found: bbr/fq 不可用，sysctl 里的相关两行会写入失败（无害，保持默认拥塞控制）"
           echo "===== modules.d wireless entries (expect none) ====="
           ls "$R/etc/modules.d" | grep -iE 'brcm|bcmdhd|mt76|mt79|rt2|rtl81|8189|rtw|ath10k|ssv6051' || echo "  none"
           echo "===== firmware ====="
@@ -346,4 +365,5 @@ jobs:
             - 默认 LAN：192.168.123.99（旁路由，不发 DHCP）
             - eMMC 根分区：${{ inputs.emmc_root_mb }} MB × 2
             - 已去掉 WiFi/蓝牙驱动与固件
+            - 晶晨宝盒：${{ env.AMLOGIC_STATE }}
           fail_on_unmatched_files: true
