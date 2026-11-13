@@ -1,0 +1,65 @@
+#!/bin/sh
+# 生成 OpenVPN 所需的 PKI（ECDSA P-256）：CA、服务端证书、tls-crypt 密钥。
+# 幂等：已经生成过就直接退出，不会覆盖（否则已发出去的客户端会全部失效）。
+# 私钥只在设备上生成，不会出现在固件镜像里。
+set -e
+
+OVPN_DIR="${OVPN_DIR:-/etc/openvpn}"
+PKI="${OVPN_DIR}/pki"
+DAYS="${OVPN_DAYS:-3650}"
+
+umask 077
+mkdir -p "${PKI}" "${OVPN_DIR}/clients"
+
+if [ -s "${PKI}/ca.crt" ] && [ -s "${PKI}/ca.key" ] && [ -s "${PKI}/server.crt" ] \
+   && [ -s "${PKI}/server.key" ] && [ -s "${PKI}/ta.key" ]; then
+	echo "PKI already exists in ${PKI}"
+	exit 0
+fi
+
+command -v openssl >/dev/null 2>&1 || { echo "openssl not found (install openssl-util)" >&2; exit 1; }
+
+# 先在临时目录里生成，全部成功后再放进正式目录，避免留下半套证书
+T=$(mktemp -d "${OVPN_DIR}/.pki.XXXXXX")
+trap 'rm -rf "${T}"' EXIT
+
+# 不依赖系统的 openssl.cnf
+cat > "${T}/req.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = placeholder
+EOF
+cat > "${T}/ext-ca" <<'EOF'
+basicConstraints = critical,CA:TRUE,pathlen:0
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+EOF
+cat > "${T}/ext-server" <<'EOF'
+basicConstraints = CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+EOF
+
+# CA
+openssl ecparam -name prime256v1 -genkey -noout -out "${T}/ca.key"
+openssl req -new -config "${T}/req.cnf" -key "${T}/ca.key" -subj "/CN=N1-OpenVPN-CA" -out "${T}/ca.csr"
+openssl x509 -req -in "${T}/ca.csr" -signkey "${T}/ca.key" -sha256 -days "${DAYS}" \
+	-extfile "${T}/ext-ca" -out "${T}/ca.crt" 2>/dev/null
+
+# 服务端证书
+openssl ecparam -name prime256v1 -genkey -noout -out "${T}/server.key"
+openssl req -new -config "${T}/req.cnf" -key "${T}/server.key" -subj "/CN=n1-openvpn-server" -out "${T}/server.csr"
+openssl x509 -req -in "${T}/server.csr" -CA "${T}/ca.crt" -CAkey "${T}/ca.key" \
+	-CAserial "${T}/ca.srl" -CAcreateserial -sha256 -days "${DAYS}" \
+	-extfile "${T}/ext-server" -out "${T}/server.crt" 2>/dev/null
+
+# tls-crypt 预共享密钥（OpenVPN 2.5+ 用 "--genkey secret"，旧版用 "--genkey --secret"）
+openvpn --genkey secret "${T}/ta.key" 2>/dev/null || openvpn --genkey --secret "${T}/ta.key"
+
+rm -f "${T}/ca.csr" "${T}/server.csr" "${T}/req.cnf" "${T}/ext-ca" "${T}/ext-server"
+chmod 600 "${T}"/*.key
+chmod 644 "${T}/ca.crt" "${T}/server.crt"
+mv "${T}"/* "${PKI}/"
+echo "PKI generated in ${PKI}"

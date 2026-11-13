@@ -1,0 +1,108 @@
+#!/bin/sh
+# 签发（或重新导出）一个 OpenVPN 客户端，生成单文件 .ovpn（证书、私钥、tls-crypt 都内联）。
+#
+# 用法：ovpn-newclient <名字> [服务器地址] [端口]
+#   ovpn-newclient phone vpn.example.com        签发 phone，并记住这个地址
+#   ovpn-newclient phone                        重新导出 phone（用已记住的地址）
+#   ovpn-newclient phone 1.2.3.4 11194          换地址/端口重新导出
+# 输出：/etc/openvpn/clients/<名字>.ovpn（含私钥，请妥善保管，用 scp 取走）
+set -e
+
+OVPN_DIR="${OVPN_DIR:-/etc/openvpn}"
+PKI="${OVPN_DIR}/pki"
+DAYS="${OVPN_DAYS:-3650}"
+PLACEHOLDER="YOUR_DDNS_OR_PUBLIC_IP"
+
+NAME="$1"
+HOST="$2"
+PORT="$3"
+
+case "${NAME}" in
+	''|*[!A-Za-z0-9_-]*)
+		echo "用法: $0 <名字(仅字母数字_-)> [服务器地址] [端口]" >&2
+		exit 1 ;;
+esac
+
+umask 077
+ovpn-pki-init >/dev/null
+
+# 服务器地址：参数 > 之前记住的 > 已启用的 DDNS 域名 > 占位符
+if [ -z "${HOST}" ] && [ -s "${OVPN_DIR}/host" ]; then
+	HOST=$(cat "${OVPN_DIR}/host")
+fi
+if [ -z "${HOST}" ] && command -v uci >/dev/null 2>&1; then
+	d=$(uci -q get ddns.myddns_ipv4.lookup_host || true)
+	e=$(uci -q get ddns.myddns_ipv4.enabled || true)
+	if [ "${e}" = "1" ] && [ -n "${d}" ] && [ "${d}" != "yourhost.example.com" ]; then
+		HOST="${d}"
+	fi
+fi
+[ -n "${HOST}" ] || HOST="${PLACEHOLDER}"
+if [ "${HOST}" != "${PLACEHOLDER}" ] && [ -n "$2" ]; then
+	echo "${HOST}" > "${OVPN_DIR}/host"
+fi
+
+if [ -z "${PORT}" ]; then
+	PORT=$(sed -n 's/^port[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "${OVPN_DIR}/n1_server.conf" 2>/dev/null | head -n1)
+	[ -n "${PORT}" ] || PORT=1194
+fi
+
+CRT="${PKI}/client-${NAME}.crt"
+KEY="${PKI}/client-${NAME}.key"
+
+if [ ! -s "${CRT}" ] || [ ! -s "${KEY}" ]; then
+	T=$(mktemp -d "${OVPN_DIR}/.cli.XXXXXX")
+	trap 'rm -rf "${T}"' EXIT
+	cat > "${T}/req.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+prompt = no
+[dn]
+CN = placeholder
+EOF
+	cat > "${T}/ext-client" <<'EOF'
+basicConstraints = CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = clientAuth
+EOF
+	openssl ecparam -name prime256v1 -genkey -noout -out "${T}/c.key"
+	openssl req -new -config "${T}/req.cnf" -key "${T}/c.key" -subj "/CN=${NAME}" -out "${T}/c.csr"
+	openssl x509 -req -in "${T}/c.csr" -CA "${PKI}/ca.crt" -CAkey "${PKI}/ca.key" \
+		-CAserial "${PKI}/ca.srl" -CAcreateserial -sha256 -days "${DAYS}" \
+		-extfile "${T}/ext-client" -out "${T}/c.crt" 2>/dev/null
+	mv "${T}/c.key" "${KEY}"
+	mv "${T}/c.crt" "${CRT}"
+fi
+
+OUT="${OVPN_DIR}/clients/${NAME}.ovpn"
+{
+	cat <<EOF
+client
+dev tun
+proto udp
+remote ${HOST} ${PORT}
+resolv-retry infinite
+nobind
+persist-key
+persist-tun
+remote-cert-tls server
+data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
+verb 3
+<ca>
+$(cat "${PKI}/ca.crt")
+</ca>
+<cert>
+$(cat "${CRT}")
+</cert>
+<key>
+$(cat "${KEY}")
+</key>
+<tls-crypt>
+$(cat "${PKI}/ta.key")
+</tls-crypt>
+EOF
+} > "${OUT}"
+chmod 600 "${OUT}"
+
+echo "已生成: ${OUT}"
+[ "${HOST}" != "${PLACEHOLDER}" ] || echo "注意: 还没有服务器地址，请编辑 .ovpn 里的 remote，或运行: $0 ${NAME} <DDNS域名或公网IP>" >&2
