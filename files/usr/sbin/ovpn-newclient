@@ -79,7 +79,7 @@ OUT="${OVPN_DIR}/clients/${NAME}.ovpn"
 	cat <<EOF
 client
 dev tun
-proto udp
+proto tcp
 remote ${HOST} ${PORT}
 resolv-retry infinite
 nobind

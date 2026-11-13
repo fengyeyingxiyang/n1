@@ -1,20 +1,25 @@
 #!/bin/sh
-# 首次开机：在设备上生成 OpenVPN 证书，配置服务端、网络接口和防火墙，并生成一个默认客户端 client1。
+# 首次开机：在设备上生成 OpenVPN 证书，配置服务端（TCP 1194）、网络接口和防火墙，并生成 9 个客户端 client1~client9。
 # 证书生成失败时 exit 1，uci-defaults 不会删除本脚本，下次开机会重试。
 
 chmod +x /usr/sbin/ovpn-pki-init /usr/sbin/ovpn-newclient 2>/dev/null
 
 /usr/sbin/ovpn-pki-init || exit 1
 
-# 默认客户端；还没有 DDNS 域名时 remote 是占位符，之后用 ovpn-newclient client1 <域名> 重新导出
-/usr/sbin/ovpn-newclient client1 >/dev/null 2>&1 || true
+# 9 个客户端，每个都有自己独立的证书和私钥（一台设备用一个，同时在线互不影响）。
+# 还没有 DDNS 域名时 remote 是占位符，之后用 ovpn-newclient client1 <域名> 重新导出
+# （给一个客户端指定地址后会记住，其余客户端重新导出时也用同一个地址）。
+for n in 1 2 3 4 5 6 7 8 9; do
+	/usr/sbin/ovpn-newclient "client${n}" >/dev/null 2>&1 || logger -t ovpn-init "client${n} 生成失败"
+done
 
 # 服务端配置（直接用 .conf 文件，避免依赖 uci 选项到 openvpn 参数的映射）
 cat > /etc/openvpn/n1_server.conf <<'EOF'
 dev tun0
 dev-type tun
-proto udp
+proto tcp
 port 1194
+tcp-nodelay
 server 10.8.0.0 255.255.255.0
 topology subnet
 keepalive 10 60
@@ -35,7 +40,7 @@ push "redirect-gateway def1"
 # 无论 dns_redirect 是否开启都会生效（该选项关闭时只劫持目的地址是本机的 DNS 查询）
 push "dhcp-option DNS 192.168.123.99"
 mssfix 1400
-ifconfig-pool-persist /tmp/openvpn-n1-ipp.txt
+ifconfig-pool-persist /etc/openvpn/ipp.txt
 status /tmp/openvpn-n1-status.log
 verb 3
 EOF
