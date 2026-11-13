@@ -87,6 +87,7 @@ persist-key
 persist-tun
 remote-cert-tls server
 data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
+mssfix 1400
 verb 3
 <ca>
 $(cat "${PKI}/ca.crt")

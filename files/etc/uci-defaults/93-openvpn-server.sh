@@ -29,6 +29,11 @@ data-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305
 persist-key
 persist-tun
 push "route 192.168.123.0 255.255.255.0"
+# 全局代理：客户端的所有流量都走 VPN，经 N1 从 LAN 口转给上级路由 192.168.123.1 出网
+push "redirect-gateway def1"
+# 客户端的 DNS 也走 VPN，避免 DNS 泄漏；用上级路由做解析
+push "dhcp-option DNS 192.168.123.1"
+mssfix 1400
 ifconfig-pool-persist /tmp/openvpn-n1-ipp.txt
 status /tmp/openvpn-n1-status.log
 verb 3
