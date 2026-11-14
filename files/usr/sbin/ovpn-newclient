@@ -44,7 +44,7 @@ fi
 
 if [ -z "${PORT}" ]; then
 	PORT=$(sed -n 's/^port[[:space:]][[:space:]]*\([0-9][0-9]*\).*/\1/p' "${OVPN_DIR}/n1_server.conf" 2>/dev/null | head -n1)
-	[ -n "${PORT}" ] || PORT=1194
+	[ -n "${PORT}" ] || PORT=16899
 fi
 
 CRT="${PKI}/client-${NAME}.crt"

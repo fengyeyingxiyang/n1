@@ -386,5 +386,5 @@ jobs:
             - eMMC 根分区：${{ inputs.emmc_root_mb }} MB × 2
             - 已去掉 WiFi/蓝牙驱动与固件
             - 晶晨宝盒：${{ env.AMLOGIC_STATE }}
-            - OpenVPN：TCP 1194，首次开机在设备上生成证书和 client1~client9 共 9 个客户端（/etc/openvpn/clients/）；上级路由需转发 TCP 1194 到本机
+            - OpenVPN：TCP 16899，首次开机在设备上生成证书和 client1~client9 共 9 个客户端（/etc/openvpn/clients/）；上级路由需转发 TCP 16899 到本机
           fail_on_unmatched_files: true

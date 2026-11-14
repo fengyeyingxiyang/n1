@@ -1,5 +1,5 @@
 #!/bin/sh
-# 首次开机：在设备上生成 OpenVPN 证书，配置服务端（TCP 1194）、网络接口和防火墙，并生成 9 个客户端 client1~client9。
+# 首次开机：在设备上生成 OpenVPN 证书，配置服务端（TCP 16899）、网络接口和防火墙，并生成 9 个客户端 client1~client9。
 # 证书生成失败时 exit 1，uci-defaults 不会删除本脚本，下次开机会重试。
 
 chmod +x /usr/sbin/ovpn-pki-init /usr/sbin/ovpn-newclient 2>/dev/null
@@ -18,7 +18,7 @@ cat > /etc/openvpn/n1_server.conf <<'EOF'
 dev tun0
 dev-type tun
 proto tcp
-port 1194
+port 16899
 tcp-nodelay
 server 10.8.0.0 255.255.255.0
 topology subnet
